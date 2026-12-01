@@ -22,4 +22,51 @@
     <style name="Theme.Slate" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/seed</item>
     </style>
+
+    <!-- Slate Code home: the real wallpaper shows through behind the code window. -->
+    <style name="Theme.Slate.Home" parent="Theme.Slate">
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:alertDialogTheme">@style/SlateCode.Dialog</item>
+    </style>
+
+    <!-- Every menu / prompt on the home screen looks like a small terminal window. -->
+    <style name="SlateCode.Dialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/term_dialog_bg</item>
+        <item name="android:fontFamily">@font/nanum_gothic_coding</item>
+        <item name="android:textColorPrimary">#E5E5E5</item>
+        <item name="android:textColorSecondary">#8A8A8A</item>
+        <item name="android:textColorHint">#5A5A5A</item>
+        <item name="android:colorAccent">#16C60C</item>
+        <item name="android:colorPrimary">#16C60C</item>
+        <item name="android:buttonBarButtonStyle">@style/SlateCode.DialogButton</item>
+        <item name="android:colorControlActivated">#16C60C</item>
+        <item name="android:colorControlNormal">#3A3A3A</item>
+        <item name="android:colorControlHighlight">#2216C60C</item>
+        <item name="android:windowTitleStyle">@style/SlateCode.DialogTitle</item>
+        <item name="android:textAppearanceListItemSmall">@style/SlateCode.DialogItem</item>
+        <item name="android:textAppearanceListItem">@style/SlateCode.DialogItem</item>
+        <item name="android:listPreferredItemHeightSmall">44dp</item>
+        <item name="android:backgroundDimAmount">0.55</item>
+    </style>
+
+    <style name="SlateCode.DialogTitle" parent="android:TextAppearance.Material.Title">
+        <item name="android:textColor">#16C60C</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:fontFamily">@font/nanum_gothic_coding</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="SlateCode.DialogButton" parent="android:Widget.Material.Button.Borderless.Colored">
+        <item name="android:textColor">#16C60C</item>
+        <item name="android:fontFamily">@font/nanum_gothic_coding</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+
+    <style name="SlateCode.DialogItem" parent="android:TextAppearance.Material.Subhead">
+        <item name="android:textColor">#E5E5E5</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:fontFamily">@font/nanum_gothic_coding</item>
+    </style>
 </resources>

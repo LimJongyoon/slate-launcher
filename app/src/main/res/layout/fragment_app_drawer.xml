@@ -61,20 +61,38 @@
                 for markers, and a little lower while the selection bar is shown. See
                 AppDrawerFragment.slideMarkedRows() and holdListInPlace().
             -->
+            <!-- Slate Code: editor-style line numbers beside the list. -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:gravity="center"
-                android:paddingHorizontal="20dp"
-                android:paddingVertical="40dp"
+                android:orientation="horizontal"
                 android:clipChildren="false"
                 android:clipToPadding="false">
 
-                <com.google.android.flexbox.FlexboxLayout
-                    android:id="@+id/appFlowLayout"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content" />
+                <com.slate.launcher.code.LineGutterView
+                    android:id="@+id/lineGutter"
+                    android:layout_width="34dp"
+                    android:layout_height="match_parent"
+                    android:paddingRight="6dp" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical"
+                    android:gravity="top"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="16dp"
+                    android:paddingVertical="10dp"
+                    android:clipChildren="false"
+                    android:clipToPadding="false">
+
+                    <com.google.android.flexbox.FlexboxLayout
+                        android:id="@+id/appFlowLayout"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+
+                </LinearLayout>
 
             </LinearLayout>
 

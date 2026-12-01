@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Slate Code home, folded: the desk picture and one terminal window (code_window).
+
+    The outer frame has no inset padding so the optional background image (bgImage) can fill
+    the whole screen, status bar included; codeRoot pads itself out of the system bars.
+-->
+<FrameLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/screenFrame"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <!-- Own background image (movable/zoomable). Hidden when none is set: the system
+         wallpaper shows through instead. -->
+    <ImageView
+        android:id="@+id/bgImage"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="matrix"
+        android:visibility="gone" />
+
+    <!-- Keyboard shortcuts engraved on the background's keyboard. Drawing only. -->
+    <com.slate.launcher.code.DeskKeysView
+        android:id="@+id/deskKeys"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
+
+    <!-- Unfolded only: the stand under the wide window, on the desk. Drawing only. -->
+    <com.slate.launcher.code.MonitorStandView
+        android:id="@+id/monitorStand"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:visibility="gone" />
+
+    <include layout="@layout/code_window" />
+
+    <!-- Webcam standing on the window's top edge; tap opens the camera. Placed by
+         MainActivity.placeStand, above the window so it takes the touch. -->
+    <com.slate.launcher.code.WebcamView
+        android:id="@+id/webcam"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:contentDescription="카메라"
+        android:visibility="gone" />
+</FrameLayout>

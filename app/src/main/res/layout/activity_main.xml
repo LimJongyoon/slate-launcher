@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.fragment.app.FragmentContainerView
-    xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/fragmentContainer"
-    android:name="com.slate.launcher.AppDrawerFragment"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent" />
+<!-- Both screens: one terminal window. Unfolded it is a wide monitor on a stand. -->
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <include layout="@layout/code_screen" />
+</merge>

@@ -87,6 +87,10 @@ class AppDrawerFragment : Fragment() {
      */
     private var activeFaqDetailDialog: Dialog? = null
     private lateinit var singleFingerDetector: GestureDetector
+    /** Set when the current touch's fling fired an action; reset on every DOWN. */
+    private var flingConsumed = false
+    private lateinit var lineGutter: com.slate.launcher.code.LineGutterView
+    private var termScrollBar: com.slate.launcher.code.TermScrollBar? = null
 
     /**
      * Main-thread handler used to debounce the contact-search query off the keystroke storm.
@@ -139,11 +143,14 @@ class AppDrawerFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        if (pinnedAll) codeShowAll = true
         prefs = PreferencesManager(requireContext())
         repository = AppRepository(requireContext(), prefs)
 
         scrollView = view.findViewById(R.id.scrollView)
         flowLayout = view.findViewById(R.id.appFlowLayout)
+        lineGutter = view.findViewById(R.id.lineGutter)
+        lineGutter.target = flowLayout
         searchContainer = view.findViewById(R.id.searchContainer)
         searchInput = view.findViewById(R.id.searchInput)
         searchClose = view.findViewById(R.id.searchClose)
@@ -157,6 +164,22 @@ class AppDrawerFragment : Fragment() {
         scrollView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             slideMarkedRows()
             holdListInPlace()
+        }
+        // Slate Code: terminal scrollbar on the right edge, shown while scrolling.
+        termScrollBar = com.slate.launcher.code.TermScrollBar(requireContext(), scrollView).also { bar ->
+            bar.rowCount = {
+                // Count visual lines (rows of the flow), not items.
+                var lines = 0; var lastTop = Int.MIN_VALUE
+                for (i in 0 until flowLayout.childCount) {
+                    val c = flowLayout.getChildAt(i)
+                    if (c.top != lastTop) { lines++; lastTop = c.top }
+                }
+                lines.takeIf { it > 0 }
+            }
+            (scrollView.parent as ViewGroup).addView(bar, android.widget.FrameLayout.LayoutParams(
+                (28 * resources.displayMetrics.density).toInt() + (120 * resources.displayMetrics.density).toInt(),
+                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END
+            ))
         }
 
         // Forward touches that begin on the strip into the home gesture detector so swipes
@@ -238,6 +261,13 @@ class AppDrawerFragment : Fragment() {
                 override fun onFling(
                     e1: MotionEvent?, e2: MotionEvent,
                     velocityX: Float, velocityY: Float
+                ): Boolean = handleFling(e1, e2, velocityX, velocityY).also {
+                    if (it) flingConsumed = true
+                }
+
+                private fun handleFling(
+                    e1: MotionEvent?, e2: MotionEvent,
+                    velocityX: Float, velocityY: Float
                 ): Boolean {
                     val dx = e2.x - (e1?.x ?: e2.x)
                     val dy = e2.y - (e1?.y ?: e2.y)
@@ -273,23 +303,49 @@ class AppDrawerFragment : Fragment() {
                     if (dir == Direction.DOWN && scrollView.scrollY != 0)
                         return false
 
+                    // Slate Code: like One UI, swipe up opens all apps, swipe down closes them.
+                    if (codeMode && pinnedAll) {
+                        // Unfolded right window: always all apps, nothing to open or close.
+                        if (dir == Direction.DOWN) { codeHost?.openNotifications(); return true }
+                        if (dir == Direction.UP) return false
+                    }
+                    // Slate Code: only a swipe DOWN on home opens the Apps window (swipe up
+                    // does nothing). Only Back closes it.
+                    if (codeMode && dir == Direction.DOWN) {
+                        codeHost?.enterAppsMode(keyboard = false); return true
+                    }
+                    if (codeMode && dir == Direction.UP) return false
+
                     return executeGestureAction(1, dir)
                 }
             }
         )
 
-        scrollView.setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_DOWN) touchStartedOnApp = false
+        scrollView.setOnTouchListener { v, event ->
+            if (event.action == MotionEvent.ACTION_DOWN) {
+                touchStartedOnApp = false
+                flingConsumed = false
+            }
             singleFingerDetector.onTouchEvent(event)
-            false
+            if (flingConsumed && event.actionMasked == MotionEvent.ACTION_UP) {
+                // The swipe was a gesture (e.g. home → Apps), not a scroll. Letting the
+                // ScrollView see this UP would fling the freshly built Apps list away from the
+                // top, and the next swipe down ("only at top") would then be ignored.
+                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                v.onTouchEvent(cancel)
+                cancel.recycle()
+                true
+            } else false
         }
 
-        // Back acts on search while search is in use, otherwise it leaves an open folder
-        requireActivity().onBackPressedDispatcher.addCallback(
+        // Back acts on search while search is in use, otherwise it leaves an open folder.
+        // The unfolded right window leaves Back to the left one (the host clears its grep).
+        if (!pinnedAll) requireActivity().onBackPressedDispatcher.addCallback(
             viewLifecycleOwner,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     when {
+                        codeHost?.exitAppsMode() == true -> Unit
                         isSearchInUse() -> closeSearch()
                         isSelecting -> clearSelection()
                         currentFolderId != null -> exitFolder()
@@ -342,7 +398,10 @@ class AppDrawerFragment : Fragment() {
     override fun onResume() {
         super.onResume()
         SlateNotificationService.onChange = {
-            activity?.runOnUiThread { rerenderCurrentView() }
+            activity?.runOnUiThread {
+                rerenderCurrentView()
+                codeHost?.onNotificationsChanged()
+            }
         }
         registerProfileReceiver()
         // Invalidate FIRST, matching the order the profile receiver already uses. The grouping
@@ -359,9 +418,14 @@ class AppDrawerFragment : Fragment() {
                 requireContext(), prefs, repository.workAppsForGrouping()
             )
         )
-        val bg = parseColorSafe(prefs.backgroundColor)
-        scrollView.setBackgroundColor(bg)
-        requireView().setBackgroundColor(bg)
+        // Slate Code: the surrounding code window paints the editor background (over the
+        // wallpaper), so the list itself stays transparent.
+        scrollView.setBackgroundColor(Color.TRANSPARENT)
+        requireView().setBackgroundColor(Color.TRANSPARENT)
+        lineGutter.visibility = if (isCodeGrid()) View.GONE else View.VISIBLE
+        lineGutter.setTypeface(buildTypeface())
+        termScrollBar?.typeface = buildTypeface()
+        lineGutter.setTextSizeSp((prefs.maxFontSize * 0.75f).coerceIn(10f, 16f))
         applySearchColors()
         if (prefs.showSearchBarOnHome && prefs.searchEnabled) {
             isSearchOpen = true
@@ -647,8 +711,8 @@ class AppDrawerFragment : Fragment() {
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                 if (isSelecting) return@setOnEditorActionListener true
                 val query = searchInput.text.toString()
-                val match = repository.getAllApps()
-                    .firstOrNull { it.name.contains(query, ignoreCase = true) }
+                val match = com.slate.launcher.code.PhoneticSearch.filter(repository.getAllApps(), query) { it.name }
+                    .firstOrNull()
                 if (match != null) launchApp(match)
                 true
             } else false
@@ -670,6 +734,8 @@ class AppDrawerFragment : Fragment() {
     }
 
     fun openSearch() {
+        // Slate Code: the input line lives in the list; bring it into view, no keyboard.
+        if (codeMode) { codeHost?.enterAppsMode(keyboard = false); return }
         isSearchOpen = true
         applySearchColors()
         searchContainer.visibility = View.VISIBLE
@@ -764,12 +830,15 @@ class AppDrawerFragment : Fragment() {
         // Matching stays on the plain name, so "gma" still finds both Gmails. Typing three or
         // more characters of a profile's marker additionally lists that profile's apps; shorter
         // prefixes would make a single letter surface every work app.
-        val matchedApps = all.filter {
-            it.name.contains(query, ignoreCase = true) ||
-                (query.length >= 3 &&
-                    it.profile?.label?.startsWith(query, ignoreCase = true) == true)
-        }
-        val matchedFolders = FolderStore.all(prefs)
+        val matchedApps = com.slate.launcher.code.PhoneticSearch.filter(all, query) { it.name } +
+            all.filter {
+                query.length >= 3 && it.profile?.label?.startsWith(query, ignoreCase = true) == true &&
+                    !it.name.contains(query, ignoreCase = true)
+            }
+        val codeFolders = if (codeMode) {
+            com.slate.launcher.code.CodeLayout.foldersMatching(requireContext(), all, query)
+        } else emptyList()
+        val matchedFolders = if (codeMode) codeFolders.map { it.folder } else FolderStore.all(prefs)
             .filter { it.name.contains(query, ignoreCase = true) }
         // Compute visibleCount per matched folder so the Count style renders the same number
         // search results show as the main view would.
@@ -1117,7 +1186,32 @@ class AppDrawerFragment : Fragment() {
 
     // ── App list ──────────────────────────────────────────────────
 
+    /** Slate Code: the host changed the layout mode or geometry; redraw the main list. */
+    fun refreshFromHost() {
+        if (!isAdded || view == null) return
+        currentFolderId = null
+        buildAppList()
+        scrollView.scrollTo(0, 0)
+    }
+
+    private fun isCodeGrid(): Boolean =
+        com.slate.launcher.code.CodeLayout.isActive(requireContext()) &&
+            prefs.homescreenView != PreferencesManager.VIEW_LIST
+
     private fun buildAppList() {
+        if (codeMode) {
+            if (codeQueryText.isNotEmpty()) { filterApps(codeQueryText); return }
+            val all = repository.getAllApps()
+            val items = if (codeShowAll) {
+                com.slate.launcher.code.CodeLayout.allSection(requireContext(), all)
+            } else {
+                com.slate.launcher.code.CodeLayout.homeSection(requireContext(), all)
+            }
+            renderItems(items.orEmpty(), all)
+            fastScroll.visibility = View.GONE
+            bindDock(all)
+            return
+        }
         val items = repository.getHomeItems(folderId = currentFolderId)
         // For Flow-mode size scaling we want maxUsage relative to all installed apps, not just
         // the items currently in view (so size is stable across folder-enter/exit and matches
@@ -1180,11 +1274,15 @@ class AppDrawerFragment : Fragment() {
     }
 
     /** Original word-cloud rendering: row wrap, font size scales with usage. */
-    private fun renderFlowMode(items: List<HomeItem>, maxUsage: Int) {
-        flowLayout.flexDirection = FlexDirection.ROW
-        flowLayout.flexWrap = FlexWrap.WRAP
-        flowLayout.alignItems = AlignItems.CENTER
-        flowLayout.justifyContent = when (prefs.textAlignment) {
+    private fun renderFlowMode(
+        items: List<HomeItem>,
+        maxUsage: Int,
+        target: FlexboxLayout = flowLayout,
+    ) {
+        target.flexDirection = FlexDirection.ROW
+        target.flexWrap = FlexWrap.WRAP
+        target.alignItems = AlignItems.CENTER
+        target.justifyContent = when (prefs.textAlignment) {
             "left" -> JustifyContent.FLEX_START
             "right" -> JustifyContent.FLEX_END
             else -> JustifyContent.CENTER
@@ -1202,13 +1300,17 @@ class AppDrawerFragment : Fragment() {
         val markerStyle = markerStyleFor(items)
         val typeface = buildTypeface()
         selectionGlyph = selectionGlyphFor(typeface)
-        val hPad = (prefs.wordSpacing * density).toInt()
+        val codeGrid = isCodeGrid()
+        // Slate Code: names keep their natural width with a fixed gap, and each line is
+        // centred, so short names pack four to a line and long ones three, like real output.
+        val hPad = if (codeGrid) (11 * density).toInt() else (prefs.wordSpacing * density).toInt()
         val vPad = (prefs.lineSpacing * density).toInt()
+        if (codeGrid) target.justifyContent = JustifyContent.CENTER
 
         items.forEach { item ->
             val tv = buildItemView(
                 item = item,
-                size = sizeForItem(item, maxUsage),
+                size = if (codeGrid) prefs.maxFontSize.toFloat() else sizeForItem(item, maxUsage),
                 defaultTextColor = defaultTextColor,
                 defaultFolderColor = defaultFolderColor,
                 notifEnabled = notifEnabled,
@@ -1219,7 +1321,598 @@ class AppDrawerFragment : Fragment() {
                 hPad = hPad, vPad = vPad,
                 gravity = Gravity.CENTER
             )
-            flowLayout.addView(tv)
+            if (codeGrid) tv.maxLines = 1
+            // Home screen rows can be dragged to reorder (One UI): remember what each stands for.
+            if (codeGrid && codeMode && !codeShowAll && codeQueryText.isEmpty()) {
+                when (item) {
+                    is HomeItem.AppItem -> tv.setTag(R.id.code_entry, "app:${item.info.name}")
+                    is HomeItem.FolderItem -> tv.setTag(R.id.code_entry, "dir:${item.folder.id}")
+                    else -> {}
+                }
+            }
+            target.addView(tv)
+        }
+        if (codeGrid) target.setOnDragListener(codeDragListener)
+    }
+
+    // ── Slate Code: the dock pane (a tmux split under the shell) ───
+
+    /**
+     * Fills the activity's dock pane from the layout's dock: one cell per entry, split by
+     * tmux's own `│` borders. Same colours, notification dots, taps and long-press menus as
+     * the list. Only the home window's fragment owns it.
+     */
+    private fun bindDock(allApps: List<AppInfo>) {
+        if (pinnedAll) return
+        val act = activity ?: return
+        val pane = act.findViewById<View>(R.id.dockPane) ?: return
+        val row = act.findViewById<android.widget.LinearLayout>(R.id.dockRow) ?: return
+        val border = act.findViewById<TextView>(R.id.dockBorder) ?: return
+        val ctx = requireContext()
+        com.slate.launcher.code.CodeLayout.migrateDockOnce(ctx)
+        val items = com.slate.launcher.code.CodeLayout.dockSection(ctx, allApps).orEmpty()
+        pane.visibility =
+            if (items.isEmpty() || codeHost?.dockAllowed() == false) View.GONE else View.VISIBLE
+        row.removeAllViews()
+        if (items.isEmpty()) return
+
+        val tf = buildTypeface()
+        val dim = Color.parseColor("#3A3A3A")
+        // tmux draws pane borders with box characters; the title sits in the border.
+        border.typeface = tf
+        border.text = android.text.SpannableStringBuilder().apply {
+            fun part(s: String, c: Int) {
+                val st = length; append(s)
+                setSpan(android.text.style.ForegroundColorSpan(c), st, length, 0)
+            }
+            part("─ ", dim)
+            part("1:dock", Color.parseColor("#6E6E6E"))
+            part(" " + "─".repeat(120), dim)
+        }
+
+        val defaultText = parseColorSafe(prefs.appTextColor, Color.LTGRAY)
+        val notifKeys = SlateNotificationService.highlightedKeys(prefs.ignoreSilentNotifications)
+        items.forEachIndexed { i, item ->
+            // A hairline exactly on the cell boundary (a "│" glyph sits off-centre).
+            if (i > 0) row.addView(View(ctx).apply { setBackgroundColor(dim) },
+                android.widget.LinearLayout.LayoutParams(
+                    (1 * resources.displayMetrics.density).toInt().coerceAtLeast(1),
+                    (22 * resources.displayMetrics.density).toInt()
+                ))
+            val cell = TextView(ctx).apply {
+                typeface = tf
+                gravity = Gravity.CENTER
+                maxLines = 1
+                includeFontPadding = false
+                val pad = (4 * resources.displayMetrics.density).toInt()
+                setPadding(pad, 0, pad, 0)
+                // Equal cells; a long name shrinks to fit its cell instead of crowding the edge.
+                androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                    this, 10, prefs.maxFontSize.coerceAtLeast(11), 1,
+                    android.util.TypedValue.COMPLEX_UNIT_SP
+                )
+            }
+            when (item) {
+                is HomeItem.AppItem -> {
+                    val app = item.info
+                    cell.text = app.name
+                    cell.setTextColor(colorForApp(app, defaultText, false, 0, notifKeys))
+                    if (app.key in notifKeys) addNotifDot(cell)
+                    cell.setOnClickListener { launchApp(app) }
+                    cell.setOnLongClickListener {
+                        it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                        showCodeAppMenu(app, it); true
+                    }
+                }
+                is HomeItem.FolderItem -> {
+                    val folder = item.folder
+                    cell.text = "${folder.name}/"
+                    cell.typeface = Typeface.create(tf, Typeface.BOLD)
+                    cell.setTextColor(parseColorSafe(folder.color ?: "#C586C0", defaultText))
+                    if (folder.packages.any { it in notifKeys && it !in prefs.hiddenApps }) addNotifDot(cell)
+                    cell.setOnClickListener { showCodeFolderPopup(folder) }
+                    cell.setOnLongClickListener {
+                        it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                        showCodeQuickMenu(it, folder.name, listOf(
+                            "열기" to { showCodeFolderPopup(folder) },
+                            "이름 변경" to { renameCodeFolder(folder) },
+                        )); true
+                    }
+                }
+                else -> return@forEachIndexed
+            }
+            row.addView(cell, android.widget.LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
+            ))
+        }
+        val side = (10 * resources.displayMetrics.density).toInt()
+        row.setPadding(side, 0, side, 0)
+        // One size for the whole dock: whatever the tightest cell needed.
+        row.post {
+            val cells = (0 until row.childCount).map { row.getChildAt(it) }.filterIsInstance<TextView>()
+            val min = cells.minOfOrNull { it.textSize } ?: return@post
+            cells.forEach {
+                androidx.core.widget.TextViewCompat.setAutoSizeTextTypeWithDefaults(
+                    it, androidx.core.widget.TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE
+                )
+                it.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, min)
+            }
+        }
+    }
+
+    // ── Slate Code: drag to reorder the home screen (One UI) ───────
+
+    /** The long-press menu that is open, so a drag can dismiss it like One UI does. */
+    private var codeMenuPopup: android.widget.PopupWindow? = null
+    private var dragTarget: View? = null
+    private var dragStartX = 0f
+    private var dragStartY = 0f
+    private var dragMoved = false
+
+    /** Start dragging [v] (called right after its long-press menu opens). */
+    private fun startCodeDrag(v: View) {
+        val id = v.getTag(R.id.code_entry) as? String ?: return
+        dragMoved = false
+        dragStartX = Float.NaN
+        v.startDragAndDrop(
+            android.content.ClipData.newPlainText("slate", id),
+            View.DragShadowBuilder(v), id, View.DRAG_FLAG_OPAQUE
+        )
+        v.alpha = 0.3f
+    }
+
+    private fun clearDragTarget() {
+        dragTarget?.let { it.background = null; it.scaleX = 1f; it.scaleY = 1f }
+        dragTarget = null
+    }
+
+    /** The row nearest to (x, y) in [parent]'s coordinates, skipping the one being dragged. */
+    private fun nearestRow(parent: ViewGroup, x: Float, y: Float, dragged: String): View? {
+        var best: View? = null
+        var bestD = Float.MAX_VALUE
+        for (i in 0 until parent.childCount) {
+            val c = parent.getChildAt(i)
+            val id = c.getTag(R.id.code_entry) as? String ?: continue
+            if (id == dragged) continue
+            val cx = c.left + c.width / 2f
+            val cy = c.top + c.height / 2f
+            // Rows weigh more than columns, so a drop lands on the line you're on.
+            val d = kotlin.math.hypot(x - cx, (y - cy) * 2.2f)
+            if (d < bestD) { bestD = d; best = c }
+        }
+        return best
+    }
+
+    private val codeDragListener = View.OnDragListener { parent, e ->
+        val dragged = e.localState as? String ?: return@OnDragListener false
+        parent as ViewGroup
+        when (e.action) {
+            android.view.DragEvent.ACTION_DRAG_STARTED -> true
+            android.view.DragEvent.ACTION_DRAG_LOCATION -> {
+                if (dragStartX.isNaN()) { dragStartX = e.x; dragStartY = e.y }
+                if (!dragMoved && kotlin.math.hypot(e.x - dragStartX, e.y - dragStartY) >
+                    12 * resources.displayMetrics.density
+                ) {
+                    dragMoved = true
+                    codeMenuPopup?.dismiss()
+                }
+                if (dragMoved) {
+                    val t = nearestRow(parent, e.x, e.y, dragged)
+                    if (t !== dragTarget) {
+                        clearDragTarget()
+                        dragTarget = t
+                        t?.let {
+                            val intoFolder = dragged.startsWith("app:") &&
+                                (it.getTag(R.id.code_entry) as String).startsWith("dir:")
+                            it.background = android.graphics.drawable.GradientDrawable().apply {
+                                cornerRadius = 6 * resources.displayMetrics.density
+                                if (intoFolder) setColor(Color.argb(0x40, 0x16, 0xC6, 0x0C))
+                                setStroke((1.5f * resources.displayMetrics.density).toInt(),
+                                    Color.parseColor("#16C60C"))
+                            }
+                            if (intoFolder) { it.scaleX = 1.08f; it.scaleY = 1.08f }
+                        }
+                    }
+                }
+                true
+            }
+            android.view.DragEvent.ACTION_DROP -> {
+                val t = dragTarget
+                if (dragMoved && t != null) {
+                    val to = t.getTag(R.id.code_entry) as String
+                    val into = dragged.startsWith("app:") && to.startsWith("dir:")
+                    val after = e.x > t.left + t.width / 2f && kotlin.math.abs(e.y - (t.top + t.height / 2f)) < t.height
+                    com.slate.launcher.code.CodeLayout.moveOnHome(requireContext(), dragged, to, after, into)
+                    t.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+                true
+            }
+            android.view.DragEvent.ACTION_DRAG_ENDED -> {
+                clearDragTarget()
+                if (dragMoved) buildAppList()
+                else for (i in 0 until parent.childCount) parent.getChildAt(i).alpha = 1f
+                dragMoved = false
+                true
+            }
+            else -> true
+        }
+    }
+
+    // ── Slate Code: One UI-style long-press menus and renames ──────
+
+    /**
+     * A small popup right at the item, like One UI's long-press menu: the name on top, then
+     * the actions. [onAction] runs before any action (e.g. to close a folder popup).
+     */
+    private fun showCodeQuickMenu(
+        anchor: View,
+        title: String,
+        actions: List<Pair<String, () -> Unit>>,
+        onAction: () -> Unit = {},
+    ) {
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val tf = buildTypeface()
+        val box = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(6), dp(8), dp(6), dp(6))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.rgb(0x22, 0x22, 0x22))
+                setStroke(dp(1), Color.parseColor("#3A3A3A"))
+            }
+            elevation = dp(8).toFloat()
+        }
+        box.addView(TextView(ctx).apply {
+            text = title
+            textSize = 12f
+            typeface = tf
+            setTextColor(Color.parseColor("#8A8A8A"))
+            setPadding(dp(12), 0, dp(12), dp(6))
+        })
+        // Not focusable: the finger that long-pressed can keep going into a drag.
+        val popup = android.widget.PopupWindow(
+            box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false
+        ).apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            elevation = dp(8).toFloat()
+        }
+        codeMenuPopup?.dismiss()
+        codeMenuPopup = popup
+        val row = android.widget.LinearLayout(ctx).apply { orientation = android.widget.LinearLayout.HORIZONTAL }
+        actions.forEach { (label, action) ->
+            row.addView(TextView(ctx).apply {
+                text = label
+                textSize = 14f
+                typeface = tf
+                // Destructive action stands out, like One UI's red "Uninstall".
+                setTextColor(Color.parseColor(if (label == "삭제") "#FF5F56" else "#E5E5E5"))
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setOnClickListener { popup.dismiss(); onAction(); action() }
+            })
+        }
+        box.addView(row)
+        box.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        // Above the item when there's room, like One UI; below otherwise.
+        val loc = IntArray(2).also { anchor.getLocationOnScreen(it) }
+        val above = loc[1] - box.measuredHeight - dp(4) > dp(40)
+        val x = (loc[0] + anchor.width / 2 - box.measuredWidth / 2)
+            .coerceIn(dp(8), resources.displayMetrics.widthPixels - box.measuredWidth - dp(8))
+        val y = if (above) loc[1] - box.measuredHeight - dp(4) else loc[1] + anchor.height + dp(4)
+        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+    }
+
+    private fun showCodeAppMenu(app: AppInfo, anchor: View, onAction: () -> Unit = {}) {
+        val ctx = requireContext()
+        showCodeQuickMenu(anchor, app.name, listOf(
+            "앱 정보" to {
+                runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", app.packageName, null)))
+                }
+            },
+            "이름 변경" to { renameCodeApp(app) },
+            "색 변경" to { pickCodeAppColor(app) },
+            // One UI: "remove from Home" only takes it off the home layout; "삭제" uninstalls.
+            if (com.slate.launcher.code.CodeLayout.isOnHome(ctx, app.name)) {
+                "홈에서 제거" to {
+                    com.slate.launcher.code.CodeLayout.removeFromHome(ctx, app.name)
+                    buildAppList()
+                    Toast.makeText(ctx, "홈에서 뺐어요 · 전체 앱에는 그대로 있어요", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                "홈에 추가" to {
+                    com.slate.launcher.code.CodeLayout.addToHome(ctx, app.name)
+                    buildAppList()
+                    Toast.makeText(ctx, "홈 화면 끝에 추가했어요", Toast.LENGTH_SHORT).show()
+                }
+            },
+            "삭제" to {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:${app.packageName}")))
+                }.onFailure {
+                    Toast.makeText(ctx, "이 앱은 삭제할 수 없어요", Toast.LENGTH_SHORT).show()
+                }
+            },
+        ), onAction)
+    }
+
+    /** Per-app text colour (overrides the category colour). Reset returns to the default. */
+    private fun pickCodeAppColor(app: AppInfo) {
+        val ctx = requireContext()
+        val current = prefs.getAppTextColor(app.key)
+        val shown = colorForApp(app, parseColorSafe(prefs.appTextColor, Color.LTGRAY), false, 0, emptySet())
+        fun refresh() {
+            buildAppList()
+            appsWindowRefresh?.invoke()
+        }
+        ColorPickerDialog(
+            context = ctx,
+            title = app.name,
+            initialColor = current ?: String.format("#%06X", 0xFFFFFF and shown),
+            bgColor = prefs.backgroundColor,
+            showReset = current != null,
+            onReset = { prefs.clearAppTextColor(app.key); refresh() }
+        ) { hex ->
+            prefs.setAppTextColor(app.key, hex)
+            refresh()
+        }.show()
+    }
+
+    /** One-line text prompt, terminal-styled. Blank input is passed through as "". */
+    private fun askText(title: String, initial: String, hint: String, onDone: (String) -> Unit) {
+        val ctx = requireContext()
+        val input = android.widget.EditText(ctx).apply {
+            setText(initial)
+            setSelection(initial.length)
+            this.hint = hint
+            typeface = buildTypeface()
+            setSingleLine()
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val wrap = android.widget.FrameLayout(ctx).apply {
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+        }
+        val d = android.app.AlertDialog.Builder(ctx)
+            .setTitle(title)
+            .setView(wrap)
+            .setPositiveButton("확인") { _, _ -> onDone(input.text.toString().trim()) }
+            .setNegativeButton("취소", null)
+            .create()
+        d.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        d.show()
+        input.requestFocus()
+    }
+
+    private fun renameCodeFolder(folder: Folder) {
+        askText("폴더 이름", folder.name, "폴더 이름") { name ->
+            if (name.isEmpty() || name == folder.name) return@askText
+            com.slate.launcher.code.CodeLayout.renameFolder(requireContext(), folder.id, name)
+            buildAppList()
+        }
+    }
+
+    /**
+     * Rename an app on this launcher (Slate's custom name). Empty restores the original label.
+     * The layout file is updated too, so the app keeps its place on the home grid.
+     */
+    private fun renameCodeApp(app: AppInfo) {
+        val ctx = requireContext()
+        val original = runCatching {
+            ctx.packageManager.getActivityInfo(
+                android.content.ComponentName(app.packageName, app.activityName), 0
+            ).loadLabel(ctx.packageManager).toString()
+        }.getOrDefault(app.name)
+        askText("앱 이름", app.name, "$original (비우면 원래 이름)") { name ->
+            val newLabel = name.ifEmpty { original }
+            if (newLabel == app.name) return@askText
+            if (name.isEmpty() || name == original) prefs.clearAppCustomName(app.key)
+            else prefs.setAppCustomName(app.key, name)
+            com.slate.launcher.code.CodeLayout.renameApp(ctx, app.name, newLabel)
+            buildAppList()
+        }
+    }
+
+    /**
+     * The list is scrolled to (within a finger's slop of) its end, or can't scroll at all.
+     * canScrollVertically() alone isn't enough: the content's bottom padding leaves a pixel
+     * or two of "scrollable" range after the last row.
+     */
+    private fun atListEnd(): Boolean {
+        val child = scrollView.getChildAt(0) ?: return true
+        val viewport = scrollView.height - scrollView.paddingTop - scrollView.paddingBottom
+        val maxScroll = (child.height - viewport).coerceAtLeast(0)
+        return scrollView.scrollY >= maxScroll - (24 * resources.displayMetrics.density)
+    }
+
+    /**
+     * Slate Code: a small red dot after the name = unread notification, and the name itself
+     * lights up like a neon sign in its own colour.
+     */
+    private fun addNotifDot(tv: TextView) {
+        val nameEnd = tv.text.length
+        val sb = android.text.SpannableStringBuilder(tv.text).append(" ●")
+        if (nameEnd > 0) sb.setSpan(NeonSpan(tv.currentTextColor), 0, nameEnd, 0)
+        val st = sb.length - 1
+        sb.setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#FF5F56")), st, sb.length, 0)
+        sb.setSpan(android.text.style.RelativeSizeSpan(0.55f), st, sb.length, 0)
+        sb.setSpan(android.text.style.SuperscriptSpan(), st, sb.length, 0)
+        tv.text = sb
+        // Let the glow spill past the cell: TextView only widens its own clip for its own
+        // shadow (an invisible one does), and every parent must stop clipping its children.
+        tv.setShadowLayer(tv.textSize * 1.1f, 0f, 0f, Color.TRANSPARENT)
+        fun unclip() {
+            var p = tv.parent
+            var depth = 0
+            // Stop at a scrolling view: unclipping that would show rows outside its viewport.
+            while (p is ViewGroup && depth < 6 && p !is android.widget.ScrollView &&
+                p !is android.widget.HorizontalScrollView && p !is androidx.core.widget.NestedScrollView) {
+                p.clipChildren = false
+                p = p.parent; depth++
+            }
+        }
+        if (tv.isAttachedToWindow) unclip()
+        else tv.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { unclip(); v.removeOnAttachStateChangeListener(this) }
+            override fun onViewDetachedFromWindow(v: View) {}
+        })
+    }
+
+    /**
+     * Neon tube text: the same glyphs drawn several times - wide soft halo, tighter glow,
+     * then a near-white hot core - so the letters look lit rather than just shadowed.
+     */
+    private class NeonSpan(private val color: Int) : android.text.style.ReplacementSpan() {
+        private fun core(): Int {
+            val t = 0.55f
+            return Color.rgb(
+                (Color.red(color) + (255 - Color.red(color)) * t).toInt(),
+                (Color.green(color) + (255 - Color.green(color)) * t).toInt(),
+                (Color.blue(color) + (255 - Color.blue(color)) * t).toInt()
+            )
+        }
+
+        override fun getSize(
+            paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?
+        ): Int {
+            if (fm != null) paint.getFontMetricsInt(fm)
+            return kotlin.math.ceil(paint.measureText(text, start, end)).toInt()
+        }
+
+        override fun draw(
+            canvas: android.graphics.Canvas, text: CharSequence?, start: Int, end: Int,
+            x: Float, top: Int, y: Int, bottom: Int, paint: Paint
+        ) {
+            if (text == null) return
+            val p = android.text.TextPaint(paint)
+            val size = p.textSize
+            val glow = Color.argb(0xFF, Color.red(color), Color.green(color), Color.blue(color))
+            // Outer halo, then inner glow, both in the tube's colour.
+            p.color = glow
+            p.setShadowLayer(size * 0.9f, 0f, 0f, glow)
+            canvas.drawText(text, start, end, x, y.toFloat(), p)
+            p.setShadowLayer(size * 0.4f, 0f, 0f, glow)
+            canvas.drawText(text, start, end, x, y.toFloat(), p)
+            p.setShadowLayer(size * 0.15f, 0f, 0f, glow)
+            canvas.drawText(text, start, end, x, y.toFloat(), p)
+            // Hot core.
+            p.color = core()
+            p.setShadowLayer(size * 0.06f, 0f, 0f, Color.WHITE)
+            canvas.drawText(text, start, end, x, y.toFloat(), p)
+        }
+    }
+
+    // ── Slate Code: home grid + terminal input line + all apps ─────
+
+    private val codeMode: Boolean
+        get() = currentFolderId == null &&
+            com.slate.launcher.code.CodeLayout.isActive(requireContext())
+
+    /**
+     * Slate Code "apps mode", driven by the host (MainActivity): off = the One UI home grid,
+     * on = every app (One UI apps screen), optionally filtered by the host's `grep` line.
+     */
+    private var codeShowAll = false
+    private var codeQueryText = ""
+
+    private val codeHost: com.slate.launcher.code.CodeHost?
+        get() = activity as? com.slate.launcher.code.CodeHost
+
+    val isShowingAllApps: Boolean get() = codeShowAll
+
+    /** The unfolded screen's right window: every app, always (see layout-sw600dp). */
+    private val pinnedAll: Boolean get() = id == R.id.appsFragmentContainer
+
+    fun showAllApps(show: Boolean) {
+        if (!isAdded || view == null) return
+        codeShowAll = show || pinnedAll
+        if (!show) codeQueryText = ""
+        currentFolderId = null
+        buildAppList()
+        scrollView.scrollTo(0, 0)
+    }
+
+    fun setCodeQuery(query: String) {
+        if (!isAdded || view == null) return
+        codeQueryText = query
+        if (query.isEmpty()) buildAppList() else filterApps(query)
+        if (query.isNotEmpty()) {
+            val noApps = flowLayout.childCount == 0
+            if (noApps) {
+                // Like the real thing: say nothing matched instead of showing an empty screen.
+                flowLayout.addView(TextView(requireContext()).apply {
+                    text = "grep: '$query': no match in ~/apps"
+                    textSize = prefs.maxFontSize.toFloat()
+                    typeface = buildTypeface()
+                    setTextColor(Color.parseColor("#6E6E6E"))
+                    setPadding(0, (8 * resources.displayMetrics.density).toInt(), 0, 0)
+                })
+            }
+            flowLayout.addView(phoneSearchRow(query), com.google.android.flexbox.FlexboxLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { isWrapBefore = true })
+        }
+        scrollView.scrollTo(0, 0)
+    }
+
+    /**
+     * `$ find / -name "q"`: hands the query to One UI's own search, which looks through
+     * settings, contacts, messages, call recordings, files, photos and more - everything the
+     * apps list can't. Only offered when One UI Home is installed.
+     */
+    private fun phoneSearchRow(query: String): View {
+        val ctx = requireContext()
+        val d = resources.displayMetrics.density
+        return TextView(ctx).apply {
+            text = android.text.SpannableStringBuilder().apply {
+                fun part(s: String, c: String) {
+                    val st = length; append(s)
+                    setSpan(android.text.style.ForegroundColorSpan(Color.parseColor(c)), st, length, 0)
+                }
+                part("$ ", "#16C60C"); part("find / -name ", "#CCCCCC"); part("\"$query\"", "#CE9178")
+                part("\n  # 설정·연락처·메시지·파일 등 폰 전체 검색 ↵", "#6A9955")
+            }
+            textSize = (prefs.maxFontSize - 1).toFloat().coerceAtLeast(11f)
+            typeface = buildTypeface()
+            setLineSpacing(0f, 1.25f)
+            setPadding((4 * d).toInt(), (14 * d).toInt(), (4 * d).toInt(), (10 * d).toInt())
+            visibility = if (canSearchPhone()) View.VISIBLE else View.GONE
+            setOnClickListener { searchPhone(query) }
+        }
+    }
+
+    private fun phoneSearchIntent(query: String) =
+        Intent(Intent.ACTION_SEARCH).apply {
+            component = android.content.ComponentName(
+                "com.sec.android.app.launcher", "com.sec.android.app.launcher.search.SearchActivity"
+            )
+            putExtra(android.app.SearchManager.QUERY, query)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    private fun canSearchPhone() =
+        requireContext().packageManager.resolveActivity(phoneSearchIntent(""), 0) != null
+
+    private fun searchPhone(query: String) {
+        runCatching { startActivity(phoneSearchIntent(query)) }.onFailure {
+            Toast.makeText(requireContext(), "폰 전체 검색을 열 수 없어요", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * Enter on the `grep` line: a single app match opens it; otherwise (none, or several)
+     * the whole-phone search takes over, like pressing search in One UI.
+     */
+    fun launchFirstMatch() {
+        if (codeQueryText.isEmpty()) return
+        val matches = com.slate.launcher.code.PhoneticSearch.filter(repository.getAllApps(), codeQueryText) { it.name }
+        when {
+            matches.size == 1 -> launchApp(matches[0])
+            canSearchPhone() -> searchPhone(codeQueryText)
+            matches.isNotEmpty() -> launchApp(matches[0])
         }
     }
 
@@ -1301,24 +1994,31 @@ class AppDrawerFragment : Fragment() {
         vPad: Int,
         gravity: Int
     ): TextView = when (item) {
+        // Slate Code: keep the category color and mark notifications with a dot instead.
         is HomeItem.AppItem -> createAppTextView(
             app = item.info,
             size = size,
             color = colorForApp(
-                item.info, defaultTextColor, notifEnabled, notifColor, notifKeys
+                item.info, defaultTextColor, notifEnabled && !isCodeGrid(), notifColor, notifKeys
             ),
             markerStyle = markerStyle,
             typeface = typeface,
             hPad = hPad, vPad = vPad, gravity = gravity
-        )
+        ).also { if (isCodeGrid() && item.info.key in notifKeys) addNotifDot(it) }
         is HomeItem.FolderItem -> createFolderTextView(
             folder = item.folder,
             visibleCount = item.visibleCount,
             size = size,
-            color = colorForFolder(item.folder, defaultFolderColor, notifEnabled, notifColor, notifKeys),
+            color = colorForFolder(
+                item.folder, defaultFolderColor, notifEnabled && !isCodeGrid(), notifColor, notifKeys
+            ),
             typeface = typeface,
             hPad = hPad, vPad = vPad, gravity = gravity
-        )
+        ).also {
+            if (isCodeGrid() &&
+                item.folder.packages.any { k -> k in notifKeys && k !in prefs.hiddenApps }
+            ) addNotifDot(it)
+        }
         is HomeItem.ContactItem -> createContactTextView(
             contact = item,
             size = size,
@@ -1409,9 +2109,22 @@ class AppDrawerFragment : Fragment() {
         this.typeface = typeface
         this.gravity = gravity
         setPadding(hPad, vPad, hPad, vPad)
-        setOnClickListener { enterFolder(folder.id) }
+        val codeFolder = com.slate.launcher.code.CodeLayout.isCodeFolder(folder)
+        if (codeFolder) this.typeface = Typeface.create(typeface, Typeface.BOLD)
+        setOnClickListener {
+            if (codeFolder) showCodeFolderPopup(folder) else enterFolder(folder.id)
+        }
         setOnLongClickListener {
             if (isSelecting) return@setOnLongClickListener true
+            if (codeFolder) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                showCodeQuickMenu(this, folder.name, listOf(
+                    "열기" to { showCodeFolderPopup(folder) },
+                    "이름 변경" to { renameCodeFolder(folder) },
+                ))
+                startCodeDrag(this)
+                return@setOnLongClickListener true
+            }
             AuthGate.authenticatePinOnly(
                 activity = requireActivity(),
                 prefs = prefs,
@@ -1484,6 +2197,362 @@ class AppDrawerFragment : Fragment() {
         scrollView.scrollTo(0, 0)
     }
 
+    /**
+     * Slate Code: a One UI folder opens as a small terminal popup (`cd ~/name && ls`) instead
+     * of replacing the list. Tap an app to launch it, long-press for its usual menu.
+     */
+    private fun showCodeFolderPopup(folder: Folder) {
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val byKey = repository.getAllApps().associateBy { it.key }
+        val apps = folder.packages.mapNotNull { byKey[it] }
+        val accent = parseColorSafe(folder.color ?: "#16C60C", Color.GREEN)
+        val typeface = buildTypeface()
+        val defaultTextColor = parseColorSafe(prefs.appTextColor, Color.LTGRAY)
+        val notifKeys = SlateNotificationService.highlightedKeys(prefs.ignoreSilentNotifications)
+        val notifColor = parseColorSafe(prefs.notificationHighlightColor)
+
+        val dialog = Dialog(ctx)
+        val box = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(14))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.argb(0xF5, 0x0C, 0x0C, 0x0C))
+                setStroke(dp(1), accent)
+            }
+        }
+        val prompt = android.text.SpannableStringBuilder().apply {
+            fun part(s: String, c: Int) {
+                val start = length; append(s)
+                setSpan(android.text.style.ForegroundColorSpan(c), start, length, 0)
+            }
+            part("$ ", Color.parseColor("#16C60C"))
+            part("cd ", Color.parseColor("#CCCCCC"))
+            part("~/${folder.name}/", accent)
+            part(" && ls", Color.parseColor("#CCCCCC"))
+        }
+        box.addView(TextView(ctx).apply {
+            text = prompt
+            textSize = 13f
+            this.typeface = typeface
+            setPadding(0, 0, 0, dp(8))
+            // One UI: tap the open folder's name to rename it.
+            setOnClickListener { dialog.dismiss(); renameCodeFolder(folder) }
+        })
+        val grid = FlexboxLayout(ctx).apply {
+            flexDirection = FlexDirection.ROW
+            flexWrap = FlexWrap.WRAP
+        }
+        val cols = if (apps.size <= 4) 2 else 3
+        apps.forEach { app ->
+            grid.addView(TextView(ctx).apply {
+                text = app.name
+                textSize = prefs.maxFontSize.toFloat()
+                this.typeface = typeface
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(colorForApp(app, defaultTextColor, false, notifColor, notifKeys))
+                if (app.key in notifKeys) addNotifDot(this)
+                setPadding(dp(2), dp(9), dp(6), dp(9))
+                setOnClickListener { dialog.dismiss(); launchApp(app) }
+                setOnLongClickListener {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    showCodeAppMenu(app, this) { dialog.dismiss() }
+                    true
+                }
+            }, FlexboxLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                flexBasisPercent = 1f / cols - 0.002f
+            })
+        }
+        box.addView(grid)
+        dialog.setContentView(box)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout((resources.displayMetrics.widthPixels * 0.86f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setDimAmount(0.45f)
+        }
+        dialog.show()
+    }
+
+    // ── Slate Code: the Apps screen as its own full-screen window (One UI) ─────
+
+    private var appsWindow: androidx.activity.ComponentDialog? = null
+    private var appsWindowBox: View? = null
+    private var appsWindowClosing = false
+    private var appsWindowRefresh: (() -> Unit)? = null
+
+    val isAppsWindowOpen: Boolean get() = appsWindow?.isShowing == true
+
+    /**
+     * One UI's Apps screen: a full-screen window that slides down from the top, styled like the
+     * folder popup, with a search bar on top and every app below. Only Back closes it - a swipe
+     * up inside it is just a scroll.
+     */
+    fun showAppsWindow(keyboard: Boolean) {
+        if (!isAdded || view == null) return
+        appsWindow?.takeIf { it.isShowing }?.let { d ->
+            if (keyboard) d.findViewById<android.widget.EditText>(R.id.code_entry)?.let { showIme(it) }
+            return
+        }
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val accent = Color.parseColor("#16C60C")
+        val typeface = buildTypeface()
+        val defaultTextColor = parseColorSafe(prefs.appTextColor, Color.LTGRAY)
+        val defaultFolderColor = resolveDefaultFolderColor(defaultTextColor)
+        val notifKeys = SlateNotificationService.highlightedKeys(prefs.ignoreSilentNotifications)
+        val notifColor = parseColorSafe(prefs.notificationHighlightColor)
+
+        val dialog = androidx.activity.ComponentDialog(ctx, android.R.style.Theme_Translucent_NoTitleBar)
+        val root = android.widget.FrameLayout(ctx)
+        val box = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(10))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.argb(0xF5, 0x0C, 0x0C, 0x0C))
+                setStroke(dp(1), accent)
+            }
+        }
+        root.addView(box, android.widget.FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        fun span(vararg parts: Pair<String, Int>) = android.text.SpannableStringBuilder().apply {
+            parts.forEach { (s, c) ->
+                val start = length; append(s)
+                setSpan(android.text.style.ForegroundColorSpan(c), start, length, 0)
+            }
+        }
+        val title = TextView(ctx).apply {
+            textSize = 13f
+            this.typeface = typeface
+            setPadding(0, 0, 0, dp(6))
+        }
+        box.addView(title)
+        // Without usage access, the title offers the one Settings page that grants it.
+        title.setOnClickListener {
+            if (!com.slate.launcher.code.UsageRank.hasAccess(ctx)) runCatching {
+                startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }
+        }
+
+        // Search bar: pinned to the bottom, so with the keyboard up it sits right above it.
+        val search = android.widget.EditText(ctx).apply {
+            id = R.id.code_entry
+            this.typeface = typeface
+            textSize = 14f
+            setSingleLine()
+            setTextColor(Color.parseColor("#E5E5E5"))
+            setHintTextColor(Color.parseColor("#5A5A5A"))
+            hint = "grep 앱 검색"
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(6).toFloat()
+                setColor(Color.parseColor("#1A1A1A"))
+                setStroke(dp(1), Color.parseColor("#333333"))
+            }
+        }
+
+        val grid = FlexboxLayout(ctx).apply {
+            flexDirection = FlexDirection.ROW
+            flexWrap = FlexWrap.WRAP
+        }
+        val scroll = android.widget.ScrollView(ctx).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(grid)
+        }
+        box.addView(scroll, android.widget.LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        box.addView(search, android.widget.LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+
+        val cols = 4
+        // Most-used apps (last 14 days, all of the phone: time on screen + times opened) are
+        // drawn larger: up to +25%.
+        // Re-read every time the window opens, so it follows how the phone is used: the last
+        // scores show at once, fresh ones are read off the main thread and redrawn when ready.
+        var usage = com.slate.launcher.code.UsageRank.peek()
+        val appCtx = ctx.applicationContext
+        Thread {
+            val fresh = com.slate.launcher.code.UsageRank.scores(appCtx, force = true)
+            view?.post {
+                if (fresh != usage && isAdded) { usage = fresh; appsWindowRefresh?.invoke() }
+            }
+        }.start()
+        val baseSize = prefs.maxFontSize.toFloat()
+        fun usageSize(pkg: String): Float {
+            val s = usage[pkg] ?: return baseSize
+            return baseSize * (1f + 0.25f * ((s - 0.35f) / 0.65f).coerceIn(0f, 1f))
+        }
+        fun cell(label: CharSequence, color: Int, onClick: () -> Unit, onLong: (View) -> Unit) =
+            TextView(ctx).apply {
+                text = label
+                textSize = baseSize
+                this.typeface = typeface
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(color)
+                setPadding(dp(2), dp(9), dp(6), dp(9))
+                setOnClickListener { onClick() }
+                setOnLongClickListener {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    onLong(this); true
+                }
+            }
+
+        fun render(query: String) {
+            val all = repository.getAllApps()
+            val items: List<HomeItem> = if (query.isEmpty()) {
+                com.slate.launcher.code.CodeLayout.allSection(ctx, all).orEmpty()
+            } else {
+                com.slate.launcher.code.CodeLayout.foldersMatching(ctx, all, query) +
+                    com.slate.launcher.code.PhoneticSearch.filter(all.sortedBy { it.name.lowercase() }, query) { it.name }
+                        .map { HomeItem.AppItem(it) }
+            }
+            grid.removeAllViews()
+            var count = 0
+            items.forEach { item ->
+                val v = when (item) {
+                    is HomeItem.AppItem -> {
+                        val app = item.info
+                        count++
+                        cell(app.name, colorForApp(app, defaultTextColor, false, notifColor, notifKeys),
+                            onClick = { launchApp(app) },
+                            onLong = { anchor -> showCodeAppMenu(app, anchor) }
+                        ).also {
+                            it.textSize = usageSize(app.packageName)
+                            if (app.key in notifKeys) addNotifDot(it)
+                        }
+                    }
+                    is HomeItem.FolderItem -> cell(
+                        "${item.folder.name}/",
+                        item.folder.color?.let { parseColorSafe(it, defaultFolderColor) } ?: defaultFolderColor,
+                        onClick = { showCodeFolderPopup(item.folder) },
+                        onLong = { showCodeFolderPopup(item.folder) }
+                    )
+                    else -> null
+                } ?: return@forEach
+                grid.addView(v, FlexboxLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    flexBasisPercent = 1f / cols - 0.002f
+                })
+            }
+            if (query.isNotEmpty() && grid.childCount == 0) {
+                grid.addView(TextView(ctx).apply {
+                    text = "grep: '$query': no match in ~/apps"
+                    textSize = 13f
+                    this.typeface = typeface
+                    setTextColor(Color.parseColor("#6E6E6E"))
+                    setPadding(dp(2), dp(8), 0, 0)
+                })
+            }
+            title.text = span(
+                "$ " to accent,
+                "ls -a " to Color.parseColor("#CCCCCC"),
+                "~/apps/" to Color.parseColor("#3B78FF"),
+                "   # $count" to Color.parseColor("#5A5A5A"),
+                *(if (usage.isEmpty() && !com.slate.launcher.code.UsageRank.hasAccess(ctx))
+                    arrayOf("  · 사용량 권한 켜기 ›" to Color.parseColor("#D7BA7D")) else emptyArray()),
+            )
+            scroll.scrollTo(0, 0)
+        }
+        render("")
+        appsWindowRefresh = { render(search.text?.toString().orEmpty().trim()) }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) = render(s?.toString().orEmpty().trim())
+        })
+        // Enter launches the first app found, like the old grep line.
+        search.setOnEditorActionListener { _, _, _ ->
+            val q = search.text.toString().trim()
+            com.slate.launcher.code.PhoneticSearch.filter(repository.getAllApps(), q) { it.name }.firstOrNull()
+                ?.let { launchApp(it) }
+            true
+        }
+
+        // Fill the screen, inside the status / navigation bars and above the keyboard.
+        val margin = dp(6)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left + margin, bars.top + margin, bars.right + margin,
+                maxOf(bars.bottom, ime.bottom) + margin)
+            insets
+        }
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(this, false)
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.45f)
+            setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
+            setWindowAnimations(0)
+        }
+        dialog.setCanceledOnTouchOutside(false)
+        // Back (and only Back) closes it, sliding back up.
+        dialog.onBackPressedDispatcher.addCallback(dialog, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { closeAppsWindow() }
+        })
+        dialog.setOnDismissListener {
+            if (appsWindow === dialog) { appsWindow = null; appsWindowBox = null; appsWindowRefresh = null }
+            appsWindowClosing = false
+        }
+
+        appsWindow = dialog
+        appsWindowBox = box
+        appsWindowClosing = false
+        dialog.show()
+        // Slide down from the top.
+        box.translationY = -resources.displayMetrics.heightPixels.toFloat()
+        box.animate().translationY(0f).setDuration(260)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
+            .withEndAction { if (keyboard) showIme(search) }
+            .start()
+    }
+
+    private fun showIme(field: android.widget.EditText) {
+        field.requestFocus()
+        val imm = requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    /** Slides the Apps window back up and closes it. Returns false if it wasn't open. */
+    fun closeAppsWindow(animate: Boolean = true): Boolean {
+        val d = appsWindow?.takeIf { it.isShowing } ?: return false
+        val box = appsWindowBox
+        if (!animate || box == null) { d.dismiss(); return true }
+        if (appsWindowClosing) return true
+        appsWindowClosing = true
+        d.currentFocus?.let {
+            val imm = requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(it.windowToken, 0)
+        }
+        box.animate().translationY(-(box.height + box.top).toFloat()).setDuration(200)
+            .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f))
+            .withEndAction { runCatching { d.dismiss() } }
+            .start()
+        return true
+    }
+
+    override fun onStop() {
+        // Launched an app from Apps: coming back lands on home, as on One UI.
+        closeAppsWindow(animate = false)
+        super.onStop()
+    }
+
     private fun exitFolder() {
         currentFolderId = null
         buildAppList()
@@ -1501,7 +2570,10 @@ class AppDrawerFragment : Fragment() {
         val hasNotif = notifEnabled && app.key in notifKeys
         if (hasNotif) return notifColor
         val appColor = prefs.getAppTextColor(app.key)
-        return if (appColor != null) parseColorSafe(appColor) else defaultTextColor
+        if (appColor != null) return parseColorSafe(appColor)
+        // Slate Code: syntax-highlight by category (One UI folder).
+        return com.slate.launcher.code.CodeLayout.colorFor(requireContext(), app)
+            ?.let { parseColorSafe(it, defaultTextColor) } ?: defaultTextColor
     }
 
     /**
@@ -1584,6 +2656,12 @@ class AppDrawerFragment : Fragment() {
         setOnLongClickListener {
             if (isSelecting) {
                 showSelectionMenu()
+                return@setOnLongClickListener true
+            }
+            if (isCodeGrid()) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                showCodeAppMenu(app, this)
+                startCodeDrag(this)
                 return@setOnLongClickListener true
             }
             AuthGate.authenticatePinOnly(
@@ -2295,6 +3373,13 @@ class AppDrawerFragment : Fragment() {
      * of the list.
      */
     private fun holdListInPlace() {
+        // Slate Code: terminal output starts at the top, right under the `$ ls` line.
+        if (selectionBar.visibility != View.VISIBLE &&
+            com.slate.launcher.code.CodeLayout.isActive(requireContext())
+        ) {
+            flowLayout.translationY = 0f
+            return
+        }
         val taken = if (selectionBar.visibility == View.VISIBLE) {
             selectionBar.measuredHeight - selectionBar.paddingBottom - replacedStripHeight
         } else 0

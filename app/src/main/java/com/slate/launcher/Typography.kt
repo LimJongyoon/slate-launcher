@@ -41,6 +41,7 @@ object Typography {
      */
     fun buildTypeface(context: Context, family: String, weight: Int): Typeface? {
         if (family.isEmpty() && weight == 0) return null
+        if (family == "gf:jbm_plex") monoWithKorean(context, weight)?.let { return it }
 
         val base: Typeface = when {
             family.isEmpty() -> Typeface.DEFAULT
@@ -88,6 +89,30 @@ object Typography {
     }
 
     /**
+     * Slate Code: JetBrains Mono for Latin/digits/symbols with IBM Plex Sans KR filling in
+     * Hangul, as one typeface (Android 10+). Null on older versions or if a font fails to load.
+     */
+    private val monoCache = HashMap<Int, Typeface>()
+
+    private fun monoWithKorean(context: Context, weight: Int): Typeface? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val w = if (weight == 0) 400 else weight
+        monoCache[w]?.let { return it }
+        return runCatching {
+            val res = context.resources
+            val mono = android.graphics.fonts.Font.Builder(res, R.font.jetbrains_mono)
+                .setWeight(w)
+                .setFontVariationSettings("'wght' $w")
+                .build()
+            val kr = android.graphics.fonts.Font.Builder(res, R.font.plex_sans_kr).build()
+            Typeface.CustomFallbackBuilder(android.graphics.fonts.FontFamily.Builder(mono).build())
+                .addCustomFallback(android.graphics.fonts.FontFamily.Builder(kr).build())
+                .setStyle(android.graphics.fonts.FontStyle(w, android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT))
+                .build()
+        }.getOrNull()?.also { monoCache[w] = it }
+    }
+
+    /**
      * Map the bundled Google Font key (the part after `"gf:"`) to the R.font resource id.
      * Returns 0 for unknown keys - caller falls back to [Typeface.DEFAULT].
      */
@@ -97,6 +122,11 @@ object Typography {
         "noto_sans"              -> R.font.noto_sans
         "coming_soon"            -> R.font.coming_soon
         "cutive_mono"            -> R.font.cutive_mono
+        "d2coding"               -> R.font.d2coding
+        "jbm_plex",
+        "jetbrains_mono"         -> R.font.jetbrains_mono
+        "nanum_gothic_coding"    -> R.font.nanum_gothic_coding
+        "plex_sans_kr"           -> R.font.plex_sans_kr
         else                     -> 0
     }
 }

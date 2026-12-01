@@ -2,7 +2,9 @@
 <resources>
 
     <!-- App -->
-    <string name="app_name" translatable="false">Slate</string>
+    <string name="app_name" translatable="false">Slate Code</string>
+    <string name="blank_widget_desc" translatable="false">투명 빈 위젯 (잠금화면 알림을 아래로 밀기용)</string>
+    <string name="blank_widget_label" translatable="false">투명 빈 위젯</string>
     <string name="accessibility_service_description">Allows Slate to lock the screen on double tap while keeping biometric unlock available.</string>
 
     <!-- Words used in many places -->

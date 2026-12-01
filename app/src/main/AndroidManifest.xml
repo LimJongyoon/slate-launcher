@@ -17,6 +17,10 @@
         tools:ignore="QueryAllPackagesPermission"
         xmlns:tools="http://schemas.android.com/tools" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
+    <!-- Apps screen: names of the apps used most (last 14 days) are drawn larger. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions"
+        xmlns:tools="http://schemas.android.com/tools" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Mobile-data state for the Data quick-toggle widget. READ_BASIC_PHONE_STATE is "normal" on
          API 33+ (no runtime prompt). On older Android, the Data widget hides itself. -->
@@ -80,6 +84,7 @@
         -->
         <activity
             android:name=".MainActivity"
+            android:theme="@style/Theme.Slate.Home"
             android:exported="true"
             android:launchMode="singleTask"
             android:stateNotNeeded="true"
@@ -87,14 +92,38 @@
             android:taskAffinity=""
             android:clearTaskOnLaunch="true"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+            <!-- Slate Code: the app-drawer entry is SwitchToSlateActivity instead. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Slate Code: one-tap switching between this launcher and One UI Home. -->
+        <activity
+            android:name=".code.SwitchToSlateActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:label="Slate Code 켜기"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".code.SwitchToOneUiActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:label="One UI로 돌아가기"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
@@ -134,6 +163,19 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Slate Code: fully transparent spacer widget (lock screen / home). -->
+        <receiver
+            android:name=".code.BlankWidget"
+            android:exported="false"
+            android:label="@string/blank_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_blank_info" />
+        </receiver>
 
     </application>
 </manifest>

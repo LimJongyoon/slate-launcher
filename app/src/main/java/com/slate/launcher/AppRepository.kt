@@ -151,13 +151,16 @@ class AppRepository(private val context: Context, private val prefs: Preferences
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
         val pm = context.packageManager
-        val resolveInfos: List<ResolveInfo> =
+        // One return to home asks for the app list from several places at once (home list,
+        // desk keys, the unfolded apps window); they share one package query - see LabelCache.
+        val resolveInfos: List<ResolveInfo> = LabelCache.launcherActivities(context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
             } else {
                 @Suppress("DEPRECATION")
                 pm.queryIntentActivities(intent, 0)
             }
+        }
 
         // Built BEFORE both filters, deduped independently of `apps`. See the KDoc.
         val installedKeys = resolveInfos.mapTo(HashSet()) {
@@ -167,13 +170,17 @@ class AppRepository(private val context: Context, private val prefs: Preferences
         val hidden = prefs.hiddenApps
         val selfPackage = context.packageName
         val apps = resolveInfos
-            .filter { it.activityInfo.packageName != selfPackage }
+            // Slate Code: our own "One UI로 돌아가기" entry stays listed; the rest of us doesn't.
+            .filter {
+                it.activityInfo.packageName != selfPackage ||
+                        it.activityInfo.name.endsWith("SwitchToOneUiActivity")
+            }
             .filter { AppKey.of(it.activityInfo.packageName, null) !in hidden }
             .map {
                 val pkg = it.activityInfo.packageName
                 val key = AppKey.of(pkg, null)
                 AppInfo(
-                    name = prefs.getAppCustomName(key) ?: it.loadLabel(pm).toString(),
+                    name = prefs.getAppCustomName(key) ?: LabelCache.label(context, it, pm),
                     packageName = pkg,
                     activityName = it.activityInfo.name,
                     profile = null

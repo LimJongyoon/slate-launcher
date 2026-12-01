@@ -131,6 +131,9 @@ class SettingsActivity : AppCompatActivity() {
             FontOption("gf:noto_sans",              "Noto Sans"),
             FontOption("gf:coming_soon",            "Coming Soon"),
             FontOption("gf:cutive_mono",            "Cutive Mono"),
+            FontOption("gf:d2coding",               "D2Coding"),
+            FontOption("gf:jbm_plex",               "JetBrains Mono + Plex KR"),
+            FontOption("gf:nanum_gothic_coding",    "Nanum Gothic Coding"),
             FontOption("sans-serif",                "Sans-serif"),
             FontOption("serif",                     "Serif"),
             FontOption("monospace",                 "Monospace"),
@@ -179,7 +182,12 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
+    /** Folded and unfolded keep separate settings: see code.ScreenPrefs. */
+    override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences =
+        super.getSharedPreferences(com.slate.launcher.code.ScreenPrefs.map(this, name), mode)
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        com.slate.launcher.code.ScreenPrefs.migrate(this)
         super.onCreate(savedInstanceState)
 
         createBackupLauncher = registerForActivityResult(

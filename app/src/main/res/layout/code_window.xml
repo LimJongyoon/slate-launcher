@@ -1,0 +1,195 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    One terminal window (the home monitor): placed by MainActivity.layoutMonitor from the
+    user-set fractions. The body is a pager of tmux-style windows: [0:widgets] [1:~] [2:dash].
+    codeRoot pads itself out of the system bars.
+-->
+<FrameLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/codeRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <!-- Tapping the desk (the wallpaper around the window) opens search. -->
+    <View
+        android:id="@+id/deskArea"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@string/home_search_hint" />
+
+    <LinearLayout
+        android:id="@+id/monitor"
+        android:layout_width="match_parent"
+        android:layout_height="400dp"
+        android:orientation="vertical">
+
+        <!-- Title bar -->
+        <LinearLayout
+            android:id="@+id/titleBar"
+            android:layout_width="match_parent"
+            android:layout_height="30dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
+
+            <!-- Traffic lights: tap opens the phone's Settings. -->
+            <TextView
+                android:id="@+id/dots"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:layout_marginStart="-8dp"
+                android:background="?android:attr/selectableItemBackground"
+                android:contentDescription="설정"
+                android:gravity="center_vertical"
+                android:paddingHorizontal="8dp"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/windowTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/windowMenu"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:paddingHorizontal="6dp"
+                android:text="⋯"
+                android:textSize="16sp" />
+        </LinearLayout>
+
+        <!-- `$ ls` line: tap to toggle ls (home) / ls -a (all apps). -->
+        <TextView
+            android:id="@+id/promptTop"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:paddingHorizontal="14dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="2dp"
+            android:textSize="13sp" />
+
+        <com.slate.launcher.code.HomePager
+            android:id="@+id/pager"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <FrameLayout
+                android:id="@+id/leftPage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/fragmentContainer"
+                android:name="com.slate.launcher.AppDrawerFragment"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <FrameLayout
+                android:id="@+id/rightPage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </com.slate.launcher.code.HomePager>
+
+        <!-- The one input line. Home: `limjy@fold7:~$ █`. Tap it (or swipe up) for
+             all apps; it turns into `~/apps $ grep ▌` and takes the typing. -->
+        <LinearLayout
+            android:id="@+id/promptRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:minHeight="40dp"
+            android:orientation="horizontal"
+            android:paddingHorizontal="14dp">
+
+            <TextView
+                android:id="@+id/promptBottom"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:textSize="13sp" />
+
+            <EditText
+                android:id="@+id/codeInput"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
+                android:imeOptions="actionGo|flagNoExtractUi"
+                android:importantForAutofill="no"
+                android:inputType="text|textNoSuggestions"
+                android:maxLines="1"
+                android:padding="0dp"
+                android:singleLine="true"
+                android:textSize="13sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- tmux split: a second pane under the shell, holding the dock (One UI's bottom
+             row). The top border carries the pane title like tmux's pane-border-status. -->
+        <LinearLayout
+            android:id="@+id/dockPane"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/dockBorder"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="none"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:singleLine="true"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:id="@+id/dockRow"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </LinearLayout>
+
+        <!-- tmux status line: windows on the left, battery + clock on the right. -->
+        <LinearLayout
+            android:id="@+id/tmuxBar"
+            android:layout_width="match_parent"
+            android:layout_height="24dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tmuxSession"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:paddingHorizontal="8dp"
+                android:textSize="11sp" />
+
+            <LinearLayout
+                android:id="@+id/tabBar"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:orientation="horizontal" />
+
+            <TextView
+                android:id="@+id/statusRight"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:maxLines="1"
+                android:paddingHorizontal="8dp"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
