@@ -1,5 +1,7 @@
 # Slate - Minimal Android Launcher
 
+> Personal fork of [roufsyed/Slate-Minimal-Launcher](https://github.com/roufsyed/Slate-Minimal-Launcher) (MIT) with heavy modifications ("Slate Code" screen, Korean phonetic search, coding fonts, etc.). The text below is the original README.
+
 A text-only Android home screen built for focus. No icons. No app drawers. No algorithmic feeds - just your apps, listed by name, with an optional row of quick toggles.
 
 **Website:** [roufsyed.github.io/Slate-Minimal-Launcher](https://roufsyed.github.io/Slate-Minimal-Launcher/)
